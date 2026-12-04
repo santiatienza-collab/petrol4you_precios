@@ -1,0 +1,60 @@
+name: Actualizar precios
+
+# Copia de respaldo de los precios de carburantes del Ministerio (datos abiertos).
+# Si el servicio oficial está caído, la rama "data" conserva la última copia buena.
+on:
+  schedule:
+    - cron: "17 * * * *"      # cada hora, al minuto 17
+  workflow_dispatch: {}
+  push:
+    paths:
+      - ".github/workflows/actualizar.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: actualizar
+  cancel-in-progress: false
+
+jobs:
+  copiar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Descargar precios del Ministerio
+        id: dl
+        run: |
+          URL="https://sedeaplicaciones.minetur.gob.es/ServiciosRESTCarburantes/PreciosCarburantes/EstacionesTerrestres/"
+          if ! curl --fail --silent --show-error --location \
+                --retry 6 --retry-delay 30 --retry-all-errors --max-time 180 \
+                -H "Accept: application/json" -A "petrol4you-mirror/1.0" \
+                -o precios.json "$URL"; then
+            echo "::warning::El servicio del Ministerio no responde; se mantiene la última copia."
+            echo "ok=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          # Validación: JSON correcto, consulta OK y un número razonable de estaciones.
+          N=$(jq -r 'if .ResultadoConsulta == "OK" then (.ListaEESSPrecio | length) else 0 end' precios.json 2>/dev/null || echo 0)
+          echo "Estaciones recibidas: $N"
+          if [ "${N:-0}" -lt 5000 ]; then
+            echo "::warning::Respuesta no válida ($N estaciones); se mantiene la última copia."
+            echo "ok=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          FECHA=$(jq -r '.Fecha' precios.json)
+          mkdir publicar
+          gzip -9 -c precios.json > publicar/precios.json.gz
+          printf '{"actualizado":"%s","fechaMinisterio":"%s","estaciones":%s}\n' \
+            "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$FECHA" "$N" > publicar/meta.json
+          ls -la publicar
+          echo "ok=true" >> "$GITHUB_OUTPUT"
+
+      - name: Publicar en la rama data
+        if: steps.dl.outputs.ok == 'true'
+        run: |
+          cd publicar
+          git init -q -b data
+          git config user.name "petrol4you-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add .
+          git commit -q -m "Precios $(date -u +%Y-%m-%dT%H:%MZ)"
+          git push -q --force "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" data
