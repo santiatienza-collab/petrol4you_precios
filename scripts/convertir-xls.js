@@ -1,6 +1,7 @@
 // Convierte el Excel de precios del Geoportal (preciosEESS_es.xls) al formato JSON del servicio REST del Ministerio.
 // Uso: node convertir-xls.js entrada.xls salida/   -> salida/precios.json.gz y salida/meta.json
-// El Excel no trae el identificador oficial (IDEESS): se genera uno a partir de coordenadas y rótulo (prefijo "X").
+// El Excel no trae el identificador oficial (IDEESS): se toma de scripts/ids.json (cruce por coordenadas y dirección con datos reales del servicio);
+// si una estación no está ahí se genera uno propio con prefijo "X".
 const X = require('xlsx'), fs = require('fs'), zlib = require('zlib');
 const [, , input, outDir] = process.argv;
 const wb = X.readFile(input);
@@ -16,10 +17,12 @@ const c = {
   g98: ix('Precio gasolina 98 E5'), da: ix('Precio gasóleo A'), dp: ix('Precio gasóleo Premium'),
   glp: ix('Precio gases licuados del petróleo'), rot: ix('Rótulo'), hor: ix('Horario'),
 };
+let ids = {};
+try { ids = JSON.parse(fs.readFileSync(__dirname + "/ids.json", "utf8")); } catch (e) { console.error("Sin ids.json: se usarán identificadores propios"); }
 const seen = new Set(), list = [];
 for (const row of r.slice(hi + 1)) {
   if (!row[c.lat]) continue;
-  const base = 'X' + row[c.lat] + '|' + row[c.lon] + '|' + row[c.rot];
+  const base = ids[row[c.lat] + '|' + row[c.lon] + '|' + row[c.dir]] || ('X' + row[c.lat] + '|' + row[c.lon] + '|' + row[c.rot]);
   let k = base, n = 1; while (seen.has(k)) k = base + '#' + (++n); seen.add(k);
   list.push({
     IDEESS: k, 'Rótulo': row[c.rot], 'Dirección': row[c.dir], Localidad: row[c.loc], Municipio: row[c.mun], Provincia: row[c.prov],
