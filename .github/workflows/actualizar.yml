@@ -22,6 +22,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
       - name: Descargar precios del Ministerio
         id: dl
         run: |
@@ -30,14 +33,14 @@ jobs:
                 --retry 6 --retry-delay 30 --retry-all-errors --max-time 180 \
                 -H "Accept: application/json" -A "petrol4you-mirror/1.0" \
                 -o precios.json "$URL"; then
-            echo "::warning::El servicio del Ministerio no responde; se mantiene la última copia."
+            echo "::warning::El servicio REST no responde; se probará el Excel del Geoportal."
             echo "ok=false" >> "$GITHUB_OUTPUT"; exit 0
           fi
           # Validación: JSON correcto, consulta OK y un número razonable de estaciones.
           N=$(jq -r 'if .ResultadoConsulta == "OK" then (.ListaEESSPrecio | length) else 0 end' precios.json 2>/dev/null || echo 0)
           echo "Estaciones recibidas: $N"
           if [ "${N:-0}" -lt 5000 ]; then
-            echo "::warning::Respuesta no válida ($N estaciones); se mantiene la última copia."
+            echo "::warning::Respuesta no válida ($N estaciones); se probará el Excel del Geoportal."
             echo "ok=false" >> "$GITHUB_OUTPUT"; exit 0
           fi
           FECHA=$(jq -r '.Fecha' precios.json)
@@ -48,8 +51,31 @@ jobs:
           ls -la publicar
           echo "ok=true" >> "$GITHUB_OUTPUT"
 
+      - name: Alternativa - Excel del Geoportal
+        id: xls
+        if: steps.dl.outputs.ok != 'true'
+        run: |
+          # Solo sustituye la copia actual si no hay ninguna, si ya viene del Excel o si tiene más de 48 h
+          # (los datos del Excel llevan identificadores propios; los del servicio oficial se prefieren mientras sean recientes).
+          META=$(curl -s --max-time 30 "https://raw.githubusercontent.com/${{ github.repository }}/data/meta.json" || true)
+          ORIGEN=$(echo "$META" | jq -r ".origen // empty" 2>/dev/null || true)
+          ACT=$(echo "$META" | jq -r ".actualizado // empty" 2>/dev/null || true)
+          if [ -n "$META" ] && [ -z "$ORIGEN" ] && [ -n "$ACT" ]; then
+            EDAD=$(( $(date +%s) - $(date -d "$ACT" +%s 2>/dev/null || echo 0) ))
+            if [ "$EDAD" -lt 172800 ]; then
+              echo "::warning::La copia oficial tiene menos de 48 h; se mantiene."
+              echo "ok=false" >> "$GITHUB_OUTPUT"; exit 0
+            fi
+          fi
+          if ! curl --fail --silent --show-error --location --retry 4 --retry-delay 20 --retry-all-errors --max-time 240                 -A "Mozilla/5.0" -o precios.xls "https://geoportalgasolineras.es/geoportal/resources/files/preciosEESS_es.xls"; then
+            echo "::warning::El Geoportal tampoco responde; se mantiene la última copia."
+            echo "ok=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          npm install --silent --no-save xlsx
+          if node scripts/convertir-xls.js precios.xls publicar; then echo "ok=true" >> "$GITHUB_OUTPUT"; else echo "ok=false" >> "$GITHUB_OUTPUT"; fi
+
       - name: Publicar en la rama data
-        if: steps.dl.outputs.ok == 'true'
+        if: steps.dl.outputs.ok == 'true' || steps.xls.outputs.ok == 'true'
         run: |
           cd publicar
           git init -q -b data
