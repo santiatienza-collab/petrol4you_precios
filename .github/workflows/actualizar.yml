@@ -74,6 +74,17 @@ jobs:
           npm install --silent --no-save xlsx
           if node scripts/convertir-xls.js precios.xls publicar; then echo "ok=true" >> "$GITHUB_OUTPUT"; else echo "ok=false" >> "$GITHUB_OUTPUT"; fi
 
+      - name: Actualizar histórico de medias
+        id: hist
+        if: steps.dl.outputs.ok == 'true' || steps.xls.outputs.ok == 'true'
+        run: |
+          # Si no se puede leer el histórico anterior (y no es que aún no exista) se aborta: publicar sin él lo borraría.
+          CODE=$(curl -s --max-time 60 -o previo.json.gz -w "%{http_code}" "https://raw.githubusercontent.com/${{ github.repository }}/data/historico.json.gz" || echo 000)
+          if [ "$CODE" = "200" ]; then PREV=previo.json.gz
+          elif [ "$CODE" = "404" ]; then PREV=-
+          else echo "::error::No se pudo leer el histórico anterior (HTTP $CODE)"; exit 1; fi
+          node scripts/historico.js publicar/precios.json.gz "$PREV" publicar/historico.json.gz
+
       - name: Publicar en la rama data
         if: steps.dl.outputs.ok == 'true' || steps.xls.outputs.ok == 'true'
         run: |
